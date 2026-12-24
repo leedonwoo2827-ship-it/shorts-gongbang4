@@ -30,6 +30,28 @@ TERMS = "02_terms"
 _NAME = re.compile(r"^\s*(\d+)\s*장[_\s]*(.*?)\s*-\s*(\d+)\s*절[_\s]*(.*)$")
 _NAME2 = re.compile(r"^\s*(\d+)\s+(.+?)\s*-\s*(\d+)\s*(.*)$")       # 「2 장제목-1 절제목」
 _UNIT = re.compile(r"^(\d+)-(\d+)_(.*)$")
+# 매3비(비문학) 지문 메모 이름 「012-01-05-인문(심리)」 = 12쪽 · 1~5번 · 분야 → 단원 12-1
+_NAME_M3B = re.compile(r"^\s*(\d{1,3})-(\d{1,2})-(\d{1,2})-(.+)$")
+_FRONT = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.S)
+
+
+def md_meta(text: str) -> tuple:
+    """(앞머리 dict, 본문) — 옵시디언 frontmatter(--- … ---)의 `key: value` 만 읽는다."""
+    m = _FRONT.match(text or "")
+    if not m:
+        return {}, text or ""
+    meta = {}
+    for line in m.group(1).splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            meta[k.strip()] = v.strip().strip('"').strip("'")
+    return meta, text[m.end():]
+
+
+def md_body_lines(text: str) -> List[str]:
+    """원문 문단 — 앞머리와 마크다운 제목(#)은 뺀다."""
+    _, body = md_meta(text)
+    return [t.strip() for t in body.splitlines() if t.strip() and not t.lstrip().startswith("#")]
 
 
 def docx_text(path: Path) -> str:
@@ -50,7 +72,10 @@ def read_text(path: Path) -> str:
         from .html_manuscript import parse_document
         doc = parse_document(path.read_text(encoding="utf-8"), path.name)
         return "\n\n".join(f"{s['title']}\n{s['text']}" for s in doc["sources"])
-    return path.read_text(encoding="utf-8", errors="ignore").strip()
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    if path.suffix.lower() == ".md":
+        return "\n".join(md_body_lines(text))
+    return text.strip()
 
 
 def parse_name(stem: str) -> Optional[tuple]:
@@ -60,6 +85,10 @@ def parse_name(stem: str) -> Optional[tuple]:
       '2 인간,사회,환경과행복-1 행복의 기준과 의미'  → 2장 1절
       '4 문화의 다양성 - 2 문화 변동의 양상'          → 4장 2절
       '3 자연환경과 인간-4환경 문제의 발생과 …'       → 3장 4절"""
+    b = _NAME_M3B.match(stem)
+    if b:       # 비문학 지문: 장 = 쪽, 절 = 첫 문항
+        page, q1, q2, field = b.groups()
+        return f"{int(page)}-{int(q1)}", f"{int(page)}쪽 {int(q1)}~{int(q2)}번", field.strip()
     m = _NAME.match(stem) or _NAME2.match(stem)
     if not m:
         return None

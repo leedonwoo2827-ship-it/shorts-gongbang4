@@ -336,6 +336,8 @@ def meta(short: Dict[str, Any]) -> Dict[str, Any]:
     label = (yt.get("section_label") or (short.get("section") or {}).get("label") or "").strip()
     if label or body:
         lines += ["", *([label] if label else []), *body]
+    if (yt.get("source_note") or "").strip():      # 비문학: 출처 한 줄(지문 주제만 가져왔다는 표시)
+        lines += ["", yt["source_note"].strip()]
     desc = "\n".join(lines).replace("<", "").replace(">", "")[:4800]
 
     tags = _clean_tags(yt.get("tags") or ttags)

@@ -282,20 +282,24 @@ async function run(args, msg) {
 async function pollLog() {
   const r = await api(`/api/log?since=${logNext}`).catch(() => null);
   if (!r) return;
+  const first = logNext === 0;     // 새로고침 직후엔 지난 로그 전체가 오므로 「완성」 줄로 갱신하지 않는다
   logNext = r.next;
   if (r.lines.length) {
     r.lines = r.lines.filter(l => { const m = l.match(/LOGIN_URL (https:\/\/\S+)/); if (!m) return true;
       $("#loginLink").href = m[1]; $("#loginBar").classList.remove("hide"); return false; });
     const el = $("#log"); const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-    el.textContent += r.lines.join("\n") + "\n"; if (atBottom) el.scrollTop = el.scrollHeight;
+    el.textContent += r.lines.join("\n") + "\n";
+    // 며칠씩 켜 두면 로그 글자가 끝없이 쌓여 창이 하얗게 멈춘다 — 최근 것만 남긴다
+    if (el.textContent.length > 300000) el.textContent = el.textContent.slice(-150000);
+    if (atBottom) el.scrollTop = el.scrollHeight;
     // 한 편이 완성되면 진행표만 바로 갱신 (결과 보기에서 고치는 중이면 건드리지 않음)
-    if (r.busy && S.tab === "dash" && r.lines.some(l => /✓ \S+ 완성/.test(l))) viewDash();
+    if (!first && S.job && r.busy && S.tab === "dash" && r.lines.some(l => /✓ \S+ 완성/.test(l))) { THUMB_T = Date.now(); viewDash().catch(() => {}) }
   }
   const st = $("#logst");
   st.textContent = r.busy ? `⏳ ${r.label} 하는 중…` : r.code == null ? "대기 중" : r.code === 0 ? "✓ 다 됐어요" : r.code === -1 ? "■ 멈춤" : "✗ 중간에 멈췄어요";
   st.className = r.busy ? "run" : r.code === 0 ? "ok" : r.code > 0 ? "bad" : "";
   document.querySelectorAll(".stage").forEach(c => c.classList.toggle("run", r.busy && r.cmd[0] === c.dataset.cmd));
-  if (wasBusy && !r.busy) { refresh(); checkTools(); $("#loginBar").classList.add("hide") }
+  if (wasBusy && !r.busy) { THUMB_T = Date.now(); refresh(); checkTools(); $("#loginBar").classList.add("hide") }
   wasBusy = r.busy;
 }
 setInterval(pollLog, 1000);
@@ -333,7 +337,16 @@ function renderStages() {
   });
 }
 const yes = (v, t = "✓") => v ? `<span class="ok">${t}</span>` : `<span class="no">—</span>`;
+let dashBusy = false;
+// 썸네일 주소 꼬리표 — 15초 갱신마다 바꾸면 썸네일 수백 장을 매번 새로 받아 창이 무거워진다.
+// 페이지를 열 때와 영상이 새로 나올 때(완성 줄 · 작업 끝)만 바꾼다.
+let THUMB_T = Date.now();
 async function viewDash() {
+  if (dashBusy) return;            // 목록을 받는 중이면 겹쳐 부르지 않는다 (15초 갱신·완성 갱신이 쌓이지 않게)
+  dashBusy = true;
+  try { await viewDashInner() } finally { dashBusy = false }
+}
+async function viewDashInner() {
   renderStages();
   if (!S.job) { $("#rows").innerHTML = `<tr><td colspan="12"><div class="empty">작업이 없어요 — 「새 작업·원고」 탭에서 원고를 불러오세요.</div></td></tr>`; return }
   const r = S.rows = await api(`/api/jobs/${S.job}/shorts`);
@@ -344,7 +357,7 @@ async function viewDash() {
     const [a, b] = i.steps.images.split("/"); const imgOk = a === b && b !== "0";
     return `<tr>
       <td><input type="checkbox" class="sel" value="${esc(i.id)}" ${SEL.has(i.id) ? "checked" : ""}></td>
-      <td><div class="thumb" style="${i.thumb ? `background-image:url(${i.thumb}?t=${Date.now()})` : ""}"></div></td>
+      <td><div class="thumb" style="${i.thumb ? `background-image:url(${i.thumb}?t=${THUMB_T})` : ""}"></div></td>
       <td><b>${esc(i.id)}</b>${i.overridden ? ' <span class="mini" title="손편집 있음">✎</span>' : ""}</td>
       <td><b>${esc(i.perspective)}</b><div class="mini">${esc(i.hook.line1 || "")} / ${esc(i.hook.line2 || "")}</div></td>
       <td class="num">${i.lines}</td><td class="num">${i.duration ? i.duration.toFixed(1) + "초" : "—"}</td>

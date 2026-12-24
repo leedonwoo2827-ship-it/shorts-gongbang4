@@ -93,6 +93,12 @@ def cmd_new(a) -> None:
         meta.setdefault("tts", {})["voice"] = a.voice.upper()
     if a.exam:
         meta["exam"] = a.exam
+    if a.kind:
+        meta["kind"] = a.kind
+        if a.kind == "bimunhak":    # 지문 하나 = 4장(장당 약 42초) → 이어 붙여 3분 한 편
+            meta.setdefault("shorts", {}).setdefault("target_seconds", 42)
+    if a.series:
+        meta["series"] = a.series
     config.write_json(job.dir / "job.json", meta)
     from .manuscript import place_html
     for n, it in enumerate(items, 1):
@@ -399,9 +405,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--title")
     p.add_argument("--style")
     p.add_argument("--voice")
+    p.add_argument("--kind", choices=["bimunhak"], help="bimunhak = 비문학 지문(주제만 가져와 새 해설 · 4장 → 3분 합본)")
+    p.add_argument("--series", help="시리즈 이름(유튜브 제목·태그) 예: 비문학 한 입")
     p.add_argument("--exam", help="시험 이름(용어 모드 대본·유튜브 문구에 쓰임) 예: SQLD, 정보처리기사 필기, 컴퓨터활용능력 1급")
 
-    for name in ["make", "all", "yt-meta", "s0-terms", "glossary", *STAGES]:
+    for name in ["make", "all", "yt-meta", "s0-terms", "glossary", "join", *STAGES]:
         p = sub.add_parser(name)
         p.add_argument("--job")
         p.add_argument("--only")
@@ -477,6 +485,9 @@ def _dispatch(a, ap) -> int:
         cmd_new(a)
     elif a.cmd == "s0-terms":       # = s0-rewrite (HTML 원고면 용어 뽑기)
         run_stage("s0-rewrite", need(a.job), only=_only(a.only), force=a.force)
+    elif a.cmd == "join":           # 비문학: 장 영상들 → 3분 합본
+        from . import s6_join
+        s6_join.run(need(a.job), only=_only(a.only))
     elif a.cmd == "glossary":
         from . import glossary
         glossary.run(need(a.job))

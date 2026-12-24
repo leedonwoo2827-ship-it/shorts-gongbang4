@@ -23,3 +23,7 @@ assets/
 
 # Claude Code per-PC settings
 .claude/
+
+# 손작업 백업 — 깃 이력이 대신한다
+*.bak
+*.bak-*

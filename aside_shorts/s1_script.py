@@ -16,6 +16,7 @@ from .log import detail, log
 
 PROMPT = config.ROOT / "aside_shorts" / "prompts" / "shorts_script.md"
 TERM_PROMPT = config.ROOT / "aside_shorts" / "prompts" / "term_script.md"
+BIM_PROMPT = config.ROOT / "aside_shorts" / "prompts" / "bimunhak_script.md"
 TERM_BATCH = 4          # 용어 모드: Claude 한 번에 용어 몇 개씩
 
 _STR = {"type": "string"}
@@ -41,8 +42,10 @@ SCHEMA: Dict[str, Any] = {
 }
 
 
-def system_prompt(path=PROMPT) -> str:
-    c = config.load()["shorts"]
+def system_prompt(path=PROMPT, job: Job = None) -> str:
+    c = dict(config.load()["shorts"])
+    if job is not None:         # job.json 의 shorts.* 가 전체 설정을 이긴다(비문학: 장당 42초)
+        c.update({k: v for k, v in (job.get("shorts") or {}).items() if v is not None})
     return (path.read_text(encoding="utf-8")
             .replace("{LINES_MIN}", str(c["lines_min"])).replace("{LINES_MAX}", str(c["lines_max"]))
             .replace("{IMAGES_MIN}", str(c["images_min"])).replace("{IMAGES_MAX}", str(c["images_max"]))
@@ -62,6 +65,9 @@ def run(job: Job, only=None, force: bool = False, **_) -> None:
         want = {w.rsplit("-", 1)[0] if w.count("-") >= 2 else w for w in only}
         units = [u for u in units if u.prefix in want] or units
     model = config.load()["claude"]["script_model"]
+    bim = job.get("kind") == "bimunhak"
+    sysp = system_prompt(BIM_PROMPT, job) if bim else system_prompt()
+    schema = BIM_SCHEMA if bim else SCHEMA
     for u in units:
         if not u.source:
             log(f"  · {u.prefix} 는 아직 안전 개작본(02_rewrite)이 없어요 — 「0 안전 개작」을 먼저 해 주세요.")
@@ -80,14 +86,16 @@ def run(job: Job, only=None, force: bool = False, **_) -> None:
             body = "\n\n".join(f"{s['label']} {s.get('title', '')}\n" + "\n".join(s.get("paragraphs") or []) for s in secs)
             head += (f"[쇼츠 구성 — 아래 소제목 {len(secs)}개마다 정확히 한 편, 같은 순서로. 각 편은 그 소제목의 글만 재료로 쓴다]\n"
                      + "\n".join(f"{s['label']} {s.get('title', '')}" for s in secs) + "\n\n[원고]\n")
-            res = claude_cli.structured(head + body, system_prompt(), SCHEMA, model=model)
+            res = claude_cli.structured(head + body, sysp, schema, model=model)
             if len(res.get("shorts") or []) != len(secs):
                 log(f"  편 수({len(res.get('shorts') or [])})가 소제목 수({len(secs)})와 달라 다시 맡겨요 …")
                 res = claude_cli.structured(head + body + f"\n\n[주의] shorts 는 정확히 {len(secs)}개.",
-                                            system_prompt(), SCHEMA, model=model)
+                                            sysp, schema, model=model)
         else:           # 예전 개작본(소제목 구조 없음) — 분기 규칙대로
-            res = claude_cli.structured(head + "[원고]\n" + u.text, system_prompt(), SCHEMA, model=model)
+            res = claude_cli.structured(head + "[원고]\n" + u.text, sysp, schema, model=model)
         shorts: List[Dict[str, Any]] = res.get("shorts") or []
+        if bim:
+            finish_bimunhak(shorts)
         if not shorts:
             raise SystemExit("대본이 비어서 왔어요. 같은 버튼을 한 번 더 눌러 주세요.")
         for old in have:            # 편 수가 줄었을 수 있다 — 이전 대본 파일은 치운다(사람 수정 .edit.json 은 남긴다)
@@ -97,7 +105,8 @@ def run(job: Job, only=None, force: bool = False, **_) -> None:
             sec_no = u.prefix.split("-")[1]
             title = (res.get("unit_title") or "").strip() or re.sub(r"^\d+절\s*", "", u.section)
             ch = u.chapter if len(u.chapter) > 3 else f"{u.prefix.split('-')[0]}장"
-            sh = {"id": sid, "unit": f"{ch} {sec_no}절 {title}".strip(), "unit_topic": res.get("unit_topic", ""), **sh}
+            unit_name = f"{title} · {u.section}" if bim else f"{ch} {sec_no}절 {title}".strip()
+            sh = {"id": sid, "unit": unit_name, "unit_topic": res.get("unit_topic", ""), **sh}
             if secs and n <= len(secs):
                 sh["section"] = {"index": n, "label": secs[n - 1]["label"], "title": secs[n - 1].get("title", "")}
             for ln in sh.get("lines") or []:      # 자막에 없는 키워드는 강조가 안 된다 — 걸러 둔다
@@ -121,6 +130,30 @@ _TERM_ITEM["properties"]["quiz"] = {"type": "object", "required": ["question", "
 _TERM_ITEM["properties"]["images"]["items"]["properties"]["role"]["enum"] = ["chart", "sticker", "background", "diagram"]
 TERM_SCHEMA: Dict[str, Any] = {"type": "object", "required": ["shorts"],
                                "properties": {"shorts": {"type": "array", "minItems": 1, "items": _TERM_ITEM}}}
+# 비문학: 일반 대본 + 퀴즈(4장만 채움) + 개념 도식(chart)
+_BIM_ITEM = json.loads(json.dumps(_TERM_ITEM))
+_BIM_ITEM["required"] = [r for r in _BIM_ITEM["required"] if r != "term"]
+_BIM_ITEM["properties"].pop("term")
+BIM_SCHEMA: Dict[str, Any] = {"type": "object", "required": ["unit_title", "unit_topic", "shorts"],
+                              "properties": {"unit_title": _STR, "unit_topic": _STR,
+                                             "shorts": {"type": "array", "minItems": 1, "items": _BIM_ITEM}}}
+END_BIM = "정답은 고정 댓글에!"
+
+
+def finish_bimunhak(shorts: List[Dict[str, Any]]) -> None:
+    """3분 한 편으로 이어 붙일 장들 — 후크는 1장 것으로 통일, 퀴즈는 마지막 장에만, 끝 멘트는 꼭."""
+    if not shorts:
+        return
+    hook = shorts[0].get("hook") or {}
+    for sh in shorts:
+        sh["hook"] = dict(hook)
+    for sh in shorts[:-1]:
+        if not (sh.get("quiz") or {}).get("question"):
+            sh.pop("quiz", None)
+    last = (shorts[-1].get("lines") or [{}])[-1]
+    if last and "고정 댓글" not in last.get("say", "") + last.get("text", ""):
+        last["say"] = last.get("say", "").rstrip(" .") + " 정답은 고정 댓글에!"
+        last["text"] = last.get("text", "").rstrip() + " " + END_BIM
 
 
 def _term_brief(job: Job, u, doc: Dict[str, Any], batch: List[Dict[str, Any]]) -> str:

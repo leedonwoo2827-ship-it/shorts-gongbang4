@@ -27,6 +27,12 @@ from .log import detail, log
 from .manuscript import REWRITE
 
 PROMPT = config.ROOT / "aside_shorts" / "prompts" / "rewrite.md"
+PROMPT_BIMUNHAK = config.ROOT / "aside_shorts" / "prompts" / "rewrite_bimunhak.md"
+
+
+def is_bimunhak(job: Job) -> bool:
+    """비문학 지문 작업 — 지문은 주제 씨앗, 소제목 4개 = 3분 영상의 4장."""
+    return job.get("kind") == "bimunhak"
 MAX_RUN = 15
 SIM_MAX = 0.5
 _STR = {"type": "string"}
@@ -61,14 +67,15 @@ def longest_run(a: str, b: str) -> tuple:
     return m.size, a[m.a:m.a + m.size]
 
 
-def check(orig: List[str], res: Dict[str, Any]) -> tuple:
+def check(orig: List[str], res: Dict[str, Any], n_sections: tuple = (3, 5)) -> tuple:
     """(문제 목록, 문단별 보고) — orig 는 원문 문단들."""
     probs: List[str] = []
     rows = []
     src = "\n".join(orig)
     secs = res.get("sections") or []
-    if not 3 <= len(secs) <= 5:
-        probs.append(f"소제목은 3~5개여야 합니다(지금 {len(secs)}개)")
+    lo, hi = n_sections
+    if not lo <= len(secs) <= hi:
+        probs.append(f"소제목은 {lo}~{hi}개여야 합니다(지금 {len(secs)}개)")
     for si, s in enumerate(secs, 1):
         if not _LABEL.match(s.get("label", "")):
             probs.append(f"{si}번째 소제목 label 은 \"({si}) 이름\" 꼴로")
@@ -129,15 +136,21 @@ def load_sections(unit) -> Optional[Dict[str, Any]]:
 
 
 def rewrite_unit(job: Job, unit, model: str) -> bool:
+    from .manuscript import md_body_lines
     raw = unit.raw
+    bim = is_bimunhak(job)
     orig = [t for t in paragraphs(raw) if t.strip()] if raw.suffix == ".docx" else \
-        [t for t in raw.read_text(encoding="utf-8", errors="ignore").splitlines() if t.strip()]
+        md_body_lines(raw.read_text(encoding="utf-8", errors="ignore"))
     numbered = "\n".join(f"[{n}] {t}" for n, t in enumerate(orig))
-    prompt = f"[교과] {job.get('title', '')}\n[단원] {unit.chapter} / {unit.section}\n\n[원문 문단 {len(orig)}개]\n{numbered}"
-    system = PROMPT.read_text(encoding="utf-8")
+    if bim:
+        prompt = f"[시리즈] {job.get('title', '')}\n[지문 분야] {unit.section}\n\n[시험 지문 문단 {len(orig)}개 — 주제만 가져올 것]\n{numbered}"
+    else:
+        prompt = f"[교과] {job.get('title', '')}\n[단원] {unit.chapter} / {unit.section}\n\n[원문 문단 {len(orig)}개]\n{numbered}"
+    system = (PROMPT_BIMUNHAK if bim else PROMPT).read_text(encoding="utf-8")
+    nsec = (4, 4) if bim else (3, 5)
     log(f"「{unit.section or unit.name}」 원문을 전혀 다른 해설 글로 다시 쓰는 중이에요 (Claude, 2~4분) …")
     res = claude_cli.structured(prompt, system, SCHEMA, model=model)
-    probs, rows = check(orig, res)
+    probs, rows = check(orig, res, nsec)
     for rnd in range(2):
         if not probs:
             break
@@ -147,7 +160,7 @@ def rewrite_unit(job: Job, unit, model: str) -> bool:
             f"{s.get('label')}\n" + "\n".join(s.get("paragraphs") or []) for s in res.get("sections") or []) + \
             "\n\n[문제 — 모두 고쳐서 전체를 다시]\n- " + "\n- ".join(probs)
         res = claude_cli.structured(fix, system, SCHEMA, model=model)
-        probs, rows = check(orig, res)
+        probs, rows = check(orig, res, nsec)
     d = unit.dir / REWRITE
     if d.exists():
         for old in d.iterdir():

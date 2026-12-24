@@ -90,6 +90,29 @@ TERM_RULES = """
 - 원고는 자체 원고다 — 겹침 걱정 없이 정확한 용어·정의를 그대로 써도 된다. 단 원고에 없는 내용은 지어내지 않는다."""
 
 
+BIMUNHAK_RULES = """
+
+# 이번 영상은 국어 비문학 개념 해설이다 — 4장을 이어 붙인 3분 영상 한 편 (위 형식보다 이 규칙이 우선)
+- 시리즈 이름: {SERIES}. 시청자는 중2~고1과 학부모. 통합사회 표현을 쓰지 않는다.
+- `title`: **개념 이름을 맨 앞에**(검색 노출) + 시청자 일상과 이어지는 궁금증, 28자 안팎. 예: "현실요법, 내가 게임을 켠 진짜 이유".
+- 제목·태그·설명 어디에도 문제집·교재 상품명(예: 매3비, 마더텅, 자이스토리)을 쓰지 않는다. 시험 문항·보기·선지 내용도 쓰지 않는다.
+- `title_tags`: 개념어·요소 이름·비문학·국어·수능국어·고1국어·심리학 같은 분야어를 섞어 10~12개.
+- `pinned_comment`: **4장 끝 퀴즈의 정답**과 한 줄 해설. 예: "정답: 사랑의 욕구 — 친구와 함께하고 싶은 마음이에요. 맞힌 분은 👍".
+- 1~3장의 문구는 4장 문구와 같은 영상의 것이다. 모든 장의 title 을 같게 써도 된다(합본에는 1장 것이 쓰인다)."""
+SOURCE_NOTE = "이 영상은 {SOURCE} {FIELD} 지문이 다룬 주제를 바탕으로 새로 쓴 해설입니다. 지문과 문항은 싣지 않았습니다."
+
+
+def source_note(unit) -> str:
+    """비문학: 설명란 끝 출처 한 줄 — 지문 메모 앞머리(source·field)에서."""
+    from .manuscript import md_meta
+    if not unit.raw or unit.raw.suffix.lower() != ".md":
+        return ""
+    meta, _ = md_meta(unit.raw.read_text(encoding="utf-8", errors="ignore"))
+    if not meta.get("source"):
+        return ""
+    return SOURCE_NOTE.replace("{SOURCE}", meta["source"]).replace("{FIELD}", meta.get("field") or unit.section)
+
+
 def _sections_for(job: Job, unit, ids: List[str]) -> Dict[str, Dict[str, Any]]:
     from .s0_rewrite import load_sections
     secs = (load_sections(unit) or {}).get("sections") or []
@@ -110,6 +133,9 @@ def write_unit(job: Job, unit, ids: List[str], *, model: str) -> int:
     if unit.is_html:            # SQLD 용어 모드 — 자체 원고라 겹침 검사 안 함
         system += TERM_RULES.replace("{EXAM}", job.get("exam") or job.get("title") or "SQLD")
         sources = []
+    bim = job.get("kind") == "bimunhak"
+    if bim:
+        system += BIMUNHAK_RULES.replace("{SERIES}", job.get("series") or job.get("title") or "비문학")
     secmap = _sections_for(job, unit, ids) if not unit.is_html else {}
     use_sec = len(secmap) == len(ids)
     schema = SCHEMA_SEC if use_sec else SCHEMA
@@ -144,6 +170,8 @@ def write_unit(job: Job, unit, ids: List[str], *, model: str) -> int:
         p = check(it, sources)
         left += len(p)
         it = {k: v for k, v in it.items() if k != "id"}
+        if bim:
+            it["source_note"] = source_note(unit)
         it["check"] = {"passed": not p, "problems": p, "max_run": MAX_RUN, "max_sim": MAX_SIM}
         path = job.script_path(sid)
         sh = config.read_json(path) or {}
